@@ -81,6 +81,7 @@ static const std::map<std::string, llm_chat_template> LLM_CHAT_TEMPLATES = {
     { "grok-2",            LLM_CHAT_TEMPLATE_GROK_2            },
     { "pangu-embedded",    LLM_CHAT_TEMPLATE_PANGU_EMBED       },
     { "solar-open",        LLM_CHAT_TEMPLATE_SOLAR_OPEN        },
+    { "muse-glimmer",      LLM_CHAT_TEMPLATE_MUSE_GLIMMER       },
 };
 
 llm_chat_template llm_chat_template_from_str(const std::string & name) {
@@ -97,6 +98,11 @@ llm_chat_template llm_chat_detect_template(const std::string & tmpl) {
     auto tmpl_contains = [&tmpl](const char * haystack) -> bool {
         return tmpl.find(haystack) != std::string::npos;
     };
+    if (tmpl_contains("<atem:")) {
+        // meta Muse-Glimmer 1.5 — custom <atem:*> tool-call tags; checked
+        // first so no other family heuristic can claim the template.
+        return LLM_CHAT_TEMPLATE_MUSE_GLIMMER;
+    }
     if (tmpl_contains("<|im_start|>")) {
         return tmpl_contains("<|im_sep|>")
             ? LLM_CHAT_TEMPLATE_PHI_4
@@ -952,6 +958,26 @@ int32_t llm_chat_apply_template(
         }
         if (add_ass) {
             ss << "<|turn>model\n<|channel>thought\n<channel|>";
+        }
+    } else if (tmpl == LLM_CHAT_TEMPLATE_MUSE_GLIMMER) {
+        // meta Muse-Glimmer 1.5: <|start|>{role}<|message|>{content}<|eot|>
+        // per message; consecutive same-role turns join with <|eom|>; assistant
+        // turns carry the recipient ("to=user"); the generation prompt opens
+        // with a bare <|start|>assistant.
+        for (size_t i = 0; i < chat.size(); ++i) {
+            std::string role(chat[i]->role);
+            std::string content(chat[i]->content);
+            bool next_same_role =
+                (i + 1 < chat.size()) && (std::string(chat[i + 1]->role) == role);
+            const char * end_token = next_same_role ? "<|eom|>" : "<|eot|>";
+            if (role == "assistant") {
+                ss << "<|start|>assistant to=user<|message|>" << content << end_token;
+            } else {
+                ss << "<|start|>" << role << "<|message|>" << content << end_token;
+            }
+        }
+        if (add_ass) {
+            ss << "<|start|>assistant";
         }
     } else {
         // template not supported
